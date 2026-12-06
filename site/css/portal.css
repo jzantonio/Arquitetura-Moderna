@@ -186,3 +186,26 @@ section.wrap { padding-top: 2.6rem; }
 .rodape b { color: #fff; } .rodape p { margin: .3rem 0 0; max-width: 52ch; }
 .rodape nav { display: flex; gap: 1.2rem; flex-wrap: wrap; align-items: flex-start; }
 .rodape a { color: #fff; }
+
+/* imagens escolhidas pela administração (Supervisão › Imagens do portal) */
+.hero { position: relative; overflow: hidden; }
+.hero.com-img { background: var(--azulejo-2); }
+.hero-bgs, .hero-bg { position: absolute; inset: 0; }
+.hero-bg { background-size: cover; background-position: center; opacity: 0; transition: opacity 1.4s ease; }
+.hero-bg.on { opacity: 1; }
+.hero.com-img::before { content: ''; position: absolute; inset: 0; z-index: 1;
+  background: linear-gradient(90deg, rgba(23, 60, 109, .93) 0%, rgba(23, 60, 109, .78) 42%, rgba(23, 60, 109, .2) 100%); }
+@media (max-width: 760px) { .hero.com-img::before { background: linear-gradient(180deg, rgba(23, 60, 109, .7) 0%, rgba(23, 60, 109, .88) 100%); } }
+.hero-in { position: relative; z-index: 2; }
+.hero-cred { position: absolute; z-index: 2; right: 16px; bottom: 12px; margin: 0; max-width: min(60ch, 70%); text-align: right; font-size: .78rem; opacity: .9; text-shadow: 0 1px 3px rgba(0, 0, 0, .55); }
+.hero-dots { position: absolute; z-index: 2; left: 50%; bottom: 14px; transform: translateX(-50%); display: flex; gap: 6px; }
+.hero-dots button { width: 10px; height: 10px; padding: 0; border-radius: 50%; border: 1.5px solid #fff; background: transparent; cursor: pointer; opacity: .8; }
+.hero-dots button.on { background: #fff; opacity: 1; }
+@media (max-width: 760px) { .hero.com-img .hero-in { padding-bottom: 4.6rem; } .hero-cred { left: 16px; right: 16px; bottom: 36px; max-width: none; text-align: left; } }
+.fig { margin: 0 0 1.2rem; }
+.fig img { display: block; width: 100%; border-radius: var(--r-l); box-shadow: var(--sombra); object-fit: cover; background: var(--concreto-2); }
+.fig figcaption { font-size: .82rem; color: var(--muted); margin-top: .4rem; }
+.fig.apres img { aspect-ratio: 4 / 3; }
+.fig.banner img { aspect-ratio: 21 / 8; }
+.fig.no-bloco { margin: .4rem 0 1.1rem; } .fig.no-bloco img { aspect-ratio: 16 / 9; box-shadow: none; border-radius: var(--r-m); }
+.lado { min-width: 0; }
