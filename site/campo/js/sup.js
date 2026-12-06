@@ -1,7 +1,8 @@
 // FIAMS Campo · supervisão, acompanhamento (pesquisa) e administração
 import { html, useState, useEffect, useMemo } from '../../vendor/preact-htm.js';
 import { SCHEMA, STATUS, ROLES, progress, narrative, essentials, secTitle, pctOf, joinPt, sigRow, toCSV, podeRevisar, ehAdmin } from './logic.js';
-import { PublicarBox, Publicacao, Pessoas, Textos } from './admin.js';
+import { PublicarBox, Publicacao, Pessoas, Textos, ImagensPortal } from './admin.js';
+import { Atribuicoes, atrasada, fmtPrazo } from './atrib.js';
 import { api, loadSeedFile } from './store.js';
 import { Bar, CatBars, StatusPill, ChartBox, COLORS, Modal, toast, nav, relTime, fmtDate, Empty, download, Cobogo } from './ui.js';
 
@@ -14,12 +15,12 @@ const catPct = (f, c) => pctOf(f.progresso?.cats?.[c]);
 const nomeAluno = (p) => p?.nome || p?.email || 'Aluno';
 
 function useSupData() {
-  const [fichas, setFichas] = useState(null); const [profiles, setProfiles] = useState([]); const [t, setT] = useState(0);
+  const [fichas, setFichas] = useState(null); const [profiles, setProfiles] = useState([]); const [atrib, setAtrib] = useState([]); const [t, setT] = useState(0);
   useEffect(() => {
-    Promise.all([api.allFichas(), api.listProfiles()]).then(([f, p]) => { setFichas(f); setProfiles(p); })
+    Promise.all([api.allFichas(), api.listProfiles(), api.listAtribuicoes().catch(() => [])]).then(([f, p, a]) => { setFichas(f); setProfiles(p); setAtrib(a); })
       .catch((e) => { toast('Erro ao carregar dados: ' + e.message, 'err'); setFichas([]); });
   }, [t]);
-  return { fichas, profiles, reload: () => setT(t + 1) };
+  return { fichas, profiles, atrib, reload: () => setT(t + 1) };
 }
 
 async function exportCSV(filterFn, name) {
@@ -35,23 +36,25 @@ async function exportCSV(filterFn, name) {
 }
 
 export function Supervisao({ route, imoveis, reloadImoveis, profile }) {
-  const { fichas, profiles, reload } = useSupData();
+  const { fichas, profiles, atrib, reload } = useSupData();
   const [r0, r1] = route;
   const tab = r0 || 'painel';
   const adm = ehAdmin(profile);
-  const tabs = [['painel', 'Painel'], ['alunos', 'Alunos'], ['fichas', 'Fichas'], ['inventario', 'Inventário'],
-    ...(adm ? [['publicacao', 'Publicação'], ['pessoas', 'Pessoas'], ['textos', 'Textos do portal']] : [])];
+  const tabs = [['painel', 'Painel'], ['atribuicoes', 'Atribuições'], ['alunos', 'Alunos'], ['fichas', 'Fichas'], ['inventario', 'Inventário'],
+    ...(adm ? [['publicacao', 'Publicação'], ['pessoas', 'Pessoas'], ['textos', 'Textos do portal'], ['imagens', 'Imagens do portal']] : [])];
   let view;
   if (!fichas) view = html`<div class="loading">Carregando dados da turma…</div>`;
   else if (tab === 'alunos') view = html`<${Alunos} fichas=${fichas} profiles=${profiles} />`;
-  else if (tab === 'aluno') view = html`<${AlunoDetail} id=${r1} fichas=${fichas} profiles=${profiles} />`;
+  else if (tab === 'aluno') view = html`<${AlunoDetail} id=${r1} fichas=${fichas} profiles=${profiles} atrib=${atrib} imoveis=${imoveis} />`;
+  else if (tab === 'atribuicoes') view = html`<${Atribuicoes} fichas=${fichas} profiles=${profiles} imoveis=${imoveis} atribuicoes=${atrib} onChanged=${reload} podeEditar=${podeRevisar(profile)} />`;
   else if (tab === 'fichas') view = html`<${Fichas} fichas=${fichas} />`;
   else if (tab === 'ficha') view = html`<${Review} id=${r1} onChanged=${reload} profile=${profile} />`;
   else if (tab === 'inventario') view = html`<${Inventario} fichas=${fichas} imoveis=${imoveis} reloadImoveis=${reloadImoveis} profile=${profile} />`;
   else if (tab === 'publicacao' && adm) view = html`<${Publicacao} fichas=${fichas} onChanged=${reload} />`;
   else if (tab === 'pessoas' && adm) view = html`<${Pessoas} profiles=${profiles} fichas=${fichas} onChanged=${reload} me=${profile} />`;
   else if (tab === 'textos' && adm) view = html`<${Textos} />`;
-  else view = html`<${Painel} fichas=${fichas} profiles=${profiles} imoveis=${imoveis} />`;
+  else if (tab === 'imagens' && adm) view = html`<${ImagensPortal} />`;
+  else view = html`<${Painel} fichas=${fichas} profiles=${profiles} imoveis=${imoveis} atrib=${atrib} />`;
   const cur = tab === 'aluno' ? 'alunos' : tab === 'ficha' ? 'fichas' : tab;
   return html`<div class="page sup">
     <div class="page-h"><h1>${podeRevisar(profile) ? 'Supervisão' : 'Acompanhamento'}</h1><button class="btn ghost sm" onClick=${reload}>Atualizar</button></div>
@@ -61,7 +64,7 @@ export function Supervisao({ route, imoveis, reloadImoveis, profile }) {
 }
 
 // ---------------------------------------------------------------- painel
-function Painel({ fichas, profiles, imoveis }) {
+function Painel({ fichas, profiles, imoveis, atrib = [] }) {
   const alunos = profiles.filter((p) => p.role === 'aluno');
   const st = Object.fromEntries(Object.keys(STATUS).map((k) => [k, fichas.filter((f) => f.status === k).length]));
   const cobertos = new Set(fichas.map((f) => f.imovel_id)).size; const totalIm = (imoveis || []).length || 86;
@@ -82,13 +85,15 @@ function Painel({ fichas, profiles, imoveis }) {
   const bins = [0, 0, 0, 0, 0]; fichas.forEach((f) => { bins[Math.min(4, Math.floor((f.progresso?.pct || 0) / 20))]++; });
   const aguard = fichas.filter((f) => f.status === 'enviada').sort((a, b) => (a.enviada_em || '').localeCompare(b.enviada_em || ''));
 
-  if (!fichas.length) return html`<${Empty} title="Nenhuma ficha ainda" text=${`${alunos.length} aluno${alunos.length === 1 ? '' : 's'} cadastrado${alunos.length === 1 ? '' : 's'}. Quando os alunos iniciarem fichas, os gráficos e o acompanhamento aparecem aqui.`} action=${html`<a class="btn ghost" href="#/sup/inventario">Conferir o inventário carregado</a>`} />`;
+  if (!fichas.length) return html`<${Empty} title="Nenhuma ficha ainda" text=${`${alunos.length} aluno${alunos.length === 1 ? '' : 's'} cadastrado${alunos.length === 1 ? '' : 's'}. Quando os alunos iniciarem fichas, os gráficos e o acompanhamento aparecem aqui.`} action=${html`<a class="btn ghost" href="#/sup/atribuicoes">Atribuir imóveis aos alunos</a>`} />`;
   const ordered = Object.entries(cat).sort((a, b) => b[1] - a[1]);
   const narr = [
     `${alunos.length === 1 ? 'O único aluno cadastrado produziu' : `Os ${alunos.length} alunos cadastrados produziram`} ${fichas.length} ficha${fichas.length === 1 ? '' : 's'}, cobrindo ${cobertos} dos ${totalIm} imóveis do inventário (${Math.round((100 * cobertos) / totalIm)}%).`,
     `A completude média é de ${media}%. ${cap(ART[ordered[0][0]])} é a frente mais adiantada (${ordered[0][1]}%) e ${ART[ordered[2][0]]}, a menos adiantada (${ordered[2][1]}%).`,
     st.enviada ? `${st.enviada} ficha${st.enviada > 1 ? 's aguardam' : ' aguarda'} sua revisão${aguard[0]?.enviada_em ? `; a mais antiga foi enviada ${relTime(aguard[0].enviada_em)}` : ''}.` : 'Não há fichas aguardando revisão.',
     `${essOk} de ${fichas.length} ficha${fichas.length > 1 ? 's' : ''} ${essOk === 1 ? 'já tem' : 'já têm'} todos os itens essenciais para envio.` + (semFicha.length ? ` ${semFicha.length} aluno${semFicha.length > 1 ? 's' : ''} ainda não ${semFicha.length > 1 ? 'iniciaram' : 'iniciou'} nenhuma ficha${semFicha.length <= 4 ? ': ' + joinPt(semFicha.map(nomeAluno)) : ''}.` : ''),
+    atrib.length ? (() => { const fd = (a) => fichas.find((f) => f.imovel_id === a.imovel_id && f.aluno_id === a.aluno_id); const ni = atrib.filter((a) => !fd(a)).length; const ve = atrib.filter((a) => atrasada(a, fd(a))).length;
+      return `Há ${atrib.length} imóve${atrib.length > 1 ? 'is atribuídos' : 'l atribuído'} a alunos; ${ni ? `${ni} ainda sem ficha iniciada` : 'todos já com ficha iniciada'}${ve ? `, ${ve} com prazo vencido` : ''}.`; })() : '',
     gaps.length ? `As seções com mais lacunas são ${joinPt(gaps.slice(0, 3).map(([s, v]) => `${secTitle(SCHEMA.sections.find((x) => x.id === s))} (${dec(v)} itens por ficha)`))} — bons temas para orientar a turma.` : '',
   ].filter(Boolean);
   return html`<div class="dash">
@@ -141,7 +146,7 @@ function Alunos({ fichas, profiles }) {
     })}</div>`}</div>`;
 }
 
-function AlunoDetail({ id, fichas, profiles }) {
+function AlunoDetail({ id, fichas, profiles, atrib = [], imoveis }) {
   const p = profiles.find((x) => x.id === id) || {}; const fs = fichas.filter((f) => f.aluno_id === id);
   const media = avg(fs.map((f) => f.progresso?.pct || 0));
   const c = { campo: avg(fs.map((f) => catPct(f, 'campo'))), doc: avg(fs.map((f) => catPct(f, 'doc'))), ana: avg(fs.map((f) => catPct(f, 'ana'))) };
@@ -158,6 +163,11 @@ function AlunoDetail({ id, fichas, profiles }) {
     <div class="ah"><div class="avatar big">${(p.nome || p.email || '?').slice(0, 1).toUpperCase()}</div><div><h2>${nomeAluno(p)}</h2><p class="muted">${[p.email, p.turma, p.matricula].filter(Boolean).join(' · ')}</p></div>
       <button class="btn ghost" onClick=${() => exportCSV((f) => f.aluno_id === id, `fiams_${(p.nome || 'aluno').replace(/\s+/g, '_')}.csv`)}>Exportar dados (CSV)</button></div>
     <div class="narr">${narr.map((t) => html`<p>${t}</p>`)}</div>
+    ${(() => { const as = atrib.filter((a) => a.aluno_id === id); const imap = Object.fromEntries((imoveis || []).map((i) => [i.id, i]));
+      return html`<div class="panel"><div class="toolbar"><h3 class="grow">Imóveis atribuídos (${as.length})</h3><a class="btn ghost sm" href="#/sup/atribuicoes">Atribuir</a></div>
+        ${as.length ? html`<ul class="atr-l">${as.map((a) => { const f = fs.find((x) => x.imovel_id === a.imovel_id); return html`<li><span class="code">${a.imovel_id}</span><span class="atr-n">${imap[a.imovel_id]?.nome || ''}</span>
+          ${f ? html`<${StatusPill} s=${f.status} />` : html`<span class="pill st-nova">Não iniciada</span>`}${a.prazo && html`<span class=${'prazo' + (atrasada(a, f) ? ' late' : '')}>${atrasada(a, f) ? 'venceu ' : 'até '}${fmtPrazo(a.prazo)}</span>`}</li>`; })}</ul>`
+        : html`<p class="hint">Nenhum imóvel atribuído a ${primeiro}.</p>`}</div>`; })()}
     ${fs.length > 0 && html`<div class="panel"><h3>Completude de cada ficha por tipo de coleta</h3>
       <${ChartBox} type="bar" height=${Math.max(180, fs.length * 46 + 60)} label="Completude por ficha" data=${{ labels: fs.map((f) => f.imovel_id), datasets: [
         { label: 'Campo', data: fs.map((f) => catPct(f, 'campo')), backgroundColor: COLORS.campo, borderRadius: 4 },
