@@ -24,7 +24,21 @@ const db = {
     const { data } = await sb.storage.from('fotos').createSignedUrls(rows.map((r) => r.path), 3600);
     return rows.map((r, i) => ({ ...r, url: data?.[i]?.signedUrl })).filter((r) => r.url);
   }),
+  // imagens escolhidas pela administração para cada seção ({ hero: [...], projeto: [...] })
+  imagens: () => once('img', async () => {
+    const rows = ok(await sb.from('portal_imagens').select('id,secao,origem,path,alt,legenda,ordem').eq('ativo', true).order('ordem'));
+    const fic = rows.filter((r) => r.origem === 'ficha');
+    const signed = fic.length ? (await sb.storage.from('fotos').createSignedUrls(fic.map((r) => r.path), 3600)).data || [] : [];
+    const out = {};
+    rows.forEach((r) => {
+      const url = r.origem === 'ficha' ? signed[fic.indexOf(r)]?.signedUrl : sb.storage.from('portal').getPublicUrl(r.path).data.publicUrl;
+      if (url) (out[r.secao] = out[r.secao] || []).push({ ...r, url });
+    });
+    return out;
+  }),
 };
+const useImagens = () => useAsync(() => db.imagens().catch(() => ({}))).data || {};
+const Figura = ({ img, cls = '' }) => (img ? html`<figure class=${'fig ' + cls}><img src=${img.url} alt=${img.alt || ''} loading="lazy" />${img.legenda && html`<figcaption>${img.legenda}</figcaption>`}</figure>` : null);
 // fachada principal primeiro
 const capa = (fotos, fichaId) => { const fs = fotos.filter((f) => f.ficha_id === fichaId); return fs.find((f) => f.vista === 'Fachada principal') || fs[0]; };
 
@@ -42,7 +56,7 @@ function useAsync(fn, deps = []) {
     return () => { on = false; }; }, deps);
   return s;
 }
-const norm = (s) => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+const norm = (s) => (s || '').normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
 const fmtData = (s) => (s ? new Date(s).toLocaleDateString('pt-BR', { day: '2-digit', month: 'long', year: 'numeric' }) : '');
 const semAutoria = (a) => !a || /^Autoria não/i.test(a);
 const SIT = {
@@ -108,28 +122,45 @@ function useAcervo() {
 }
 
 // ---------------------------------------------------------------- início
-function Inicio() {
-  const tx = useAsync(() => db.textos());
-  const ac = useAcervo();
-  const st = ac.data?.stats;
-  const recentes = (ac.data?.lista || []).filter((i) => i.ficha).sort((a, b) => (b.ficha.publicada_em || '').localeCompare(a.ficha.publicada_em || '')).slice(0, 6);
-  return html`<div>
-    <section class="hero"><div class="hero-in">
+function Hero({ imgs = [] }) {
+  const [i, setI] = useState(0); const n = imgs.length;
+  useEffect(() => {
+    if (n < 2 || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    const t = setInterval(() => setI((x) => (x + 1) % n), 7000); return () => clearInterval(t);
+  }, [n]);
+  const cur = n ? imgs[i % n] : null;
+  return html`<section class=${'hero' + (n ? ' com-img' : '')}>
+    ${n > 0 && html`<div class="hero-bgs" role=${cur.alt ? 'img' : undefined} aria-label=${cur.alt || undefined} aria-hidden=${cur.alt ? undefined : 'true'}>
+      ${imgs.map((im, k) => html`<div class=${'hero-bg' + (k === i % n ? ' on' : '')} style=${`background-image:url("${im.url.replace(/"/g, '%22')}")`}></div>`)}</div>`}
+    <div class="hero-in">
       <p class="kicker">Inventário · 1930–1980</p>
       <h1>Arquitetura moderna de São Luís</h1>
       <p class="hero-lead">Identificação, documentação e avaliação do acervo moderno de Monte Castelo, João Paulo e Filipinho.</p>
       <div class="hero-a"><a class="btn claro" href="#/acervo">Explorar o acervo</a><a class="btn contorno" href="#/acervo/mapa">Ver no mapa</a></div>
-    </div></section>
+    </div>
+    ${cur?.legenda && html`<p class="hero-cred">${cur.legenda}</p>`}
+    ${n > 1 && html`<div class="hero-dots">${imgs.map((_, k) => html`<button class=${k === i % n ? 'on' : ''} aria-label=${`Imagem ${k + 1} de ${n}`} aria-pressed=${k === i % n} onClick=${() => setI(k)}></button>`)}</div>`}
+  </section>`;
+}
+
+function Inicio() {
+  const tx = useAsync(() => db.textos());
+  const ac = useAcervo();
+  const img = useImagens();
+  const st = ac.data?.stats;
+  const recentes = (ac.data?.lista || []).filter((i) => i.ficha).sort((a, b) => (b.ficha.publicada_em || '').localeCompare(a.ficha.publicada_em || '')).slice(0, 6);
+  return html`<div>
+    <${Hero} imgs=${img.hero} />
     <section class="numeros" aria-label="O inventário em números"><div class="wrap nums">
       ${[[st?.imoveis ?? '—', 'imóveis inventariados'], [st?.com_ficha ?? '—', 'em estudo de campo'], [st?.publicadas ?? '—', 'fichas publicadas'], ['3', 'bairros no recorte']].map(([n, l]) => html`<div class="num"><b>${n}</b><span>${l}</span></div>`)}
     </div></section>
     <section class="wrap duas">
       <div class="texto md">${tx.data?.inicio ? html`<h2>${tx.data.inicio.titulo}</h2><div dangerouslySetInnerHTML=${{ __html: md(tx.data.inicio.corpo) }}></div>` : tx.loading ? html`<${Carregando} />` : null}
         <p><a class="lnk" href="#/projeto">Conheça o projeto e a metodologia ›</a></p></div>
-      <aside class="etapas"><h3>Como uma ficha chega aqui</h3><ol>
+      <div class="lado"><${Figura} img=${img.apresentacao?.[0]} cls="apres" /><aside class="etapas"><h3>Como uma ficha chega aqui</h3><ol>
         <li><b>Campo.</b> Estudantes visitam o imóvel, fotografam, medem, georreferenciam e conversam com moradores.</li>
         <li><b>Revisão.</b> A supervisão confere a ficha, comenta e devolve até que esteja consistente.</li>
-        <li><b>Publicação.</b> Aprovada, a ficha é publicada neste portal, sem dados pessoais nem entrevistas.</li></ol></aside>
+        <li><b>Publicação.</b> Aprovada, a ficha é publicada neste portal, sem dados pessoais nem entrevistas.</li></ol></aside></div>
     </section>
     <section class="wrap"><div class="sec-h"><h2>O acervo no mapa</h2><a class="lnk" href="#/acervo/mapa">Abrir o mapa completo ›</a></div>
       ${ac.error ? html`<${Erro} e=${ac.error} />` : ac.data ? html`<${Mapa} pontos=${ac.data.lista} height=${420} onPick=${(p) => { location.hash = '#/imovel/' + encodeURIComponent(p.id); }} /><${Legenda} />` : html`<${Carregando} t="Carregando o mapa…" />`}
@@ -241,12 +272,14 @@ function Galeria({ fotos }) {
 // ---------------------------------------------------------------- o projeto
 function Projeto() {
   const tx = useAsync(() => db.textos());
+  const img = useImagens();
   if (tx.error) return html`<div class="wrap pagina"><${Erro} e=${tx.error} /></div>`;
   if (!tx.data) return html`<div class="wrap pagina"><${Carregando} /></div>`;
   const partes = ['sobre', 'metodologia', 'creditos'].map((k) => tx.data[k]).filter(Boolean);
   return html`<div class="wrap pagina projeto">
+    <${Figura} img=${img.projeto?.[0]} cls="banner" />
     <nav class="indice" aria-label="Nesta página">${partes.map((p) => html`<a href=${'#/projeto/' + p.chave}>${p.titulo}</a>`)}</nav>
-    ${partes.map((p) => html`<section class="md bloco" id=${'p-' + p.chave}><h1>${p.titulo}</h1><div dangerouslySetInnerHTML=${{ __html: md(p.corpo) }}></div></section>`)}
+    ${partes.map((p) => html`<section class="md bloco" id=${'p-' + p.chave}><h1>${p.titulo}</h1><${Figura} img=${img[p.chave]?.[0]} cls="no-bloco" /><div dangerouslySetInnerHTML=${{ __html: md(p.corpo) }}></div></section>`)}
   </div>`;
 }
 
