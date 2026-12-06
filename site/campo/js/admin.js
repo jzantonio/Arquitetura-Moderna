@@ -1,9 +1,10 @@
 // FIAMS Campo · administração: publicação no portal, pessoas e papéis, textos públicos
 import { html, useState, useEffect } from '../../vendor/preact-htm.js';
 import { ROLES } from './logic.js';
-import { api } from './store.js';
-import { toast, relTime, fmtDate, Empty } from './ui.js';
+import { api, compressImage } from './store.js';
+import { toast, relTime, fmtDate, Empty, Modal } from './ui.js';
 import { md } from '../../js/md.js';
+import { SECOES_IMG } from '../../js/imagens.js';
 
 const nomeAluno = (p) => p?.nome || p?.email || 'Aluno';
 const PORTAL = (imovelId) => '../#/imovel/' + encodeURIComponent(imovelId);
@@ -132,4 +133,92 @@ export function Textos() {
       <div class="panel preview"><p class="hint">Pré-visualização</p><h2>${cur.titulo}</h2><div class="md" dangerouslySetInnerHTML=${{ __html: md(cur.corpo) }}></div></div>
     </div>`}
   </div>`;
+}
+
+// ---------------------------------------------------------------- imagens do portal
+export function ImagensPortal() {
+  const [imgs, setImgs] = useState(null); const [busy, setBusy] = useState(''); const [pick, setPick] = useState(null);
+  const load = async () => { try { setImgs(await api.urlsImagens(await api.listImagens())); } catch (e) { toast(e.message, 'err'); setImgs([]); } };
+  useEffect(() => { load(); }, []);
+  if (!imgs) return html`<div class="loading">Carregando imagens…</div>`;
+  const daSecao = (id) => imgs.filter((x) => x.secao === id).sort((a, b) => a.ordem - b.ordem || (a.created_at || '').localeCompare(b.created_at || ''));
+  const prox = (id) => 1 + Math.max(-1, ...daSecao(id).map((x) => x.ordem || 0));
+  const enviar = async (secao, files) => {
+    const fs = [...(files || [])].filter((f) => /^image\//.test(f.type)); if (!fs.length) return;
+    setBusy(secao);
+    try {
+      let o = prox(secao);
+      for (const f of fs) { const blob = await compressImage(f, 2400, 0.85); await api.addImagem(secao, blob, { ordem: o++, alt: '', legenda: '' }); }
+      toast(fs.length > 1 ? `${fs.length} imagens enviadas.` : 'Imagem enviada.'); await load();
+    } catch (e) { toast('Falha ao enviar: ' + e.message, 'err'); } finally { setBusy(''); }
+  };
+  const usarFoto = async (secao, foto) => {
+    setPick(null); setBusy(secao);
+    try { await api.addImagemFicha(secao, foto, { ordem: prox(secao), alt: foto.legenda || foto.vista || '', legenda: `${foto.imovel_id}${foto.vista ? ' · ' + foto.vista : ''}` }); toast('Foto adicionada.'); await load(); }
+    catch (e) { toast(e.message, 'err'); } finally { setBusy(''); }
+  };
+  const salvar = async (img, patch) => {
+    try { const r = await api.updateImagem(img.id, patch); setImgs(imgs.map((x) => (x.id === img.id ? { ...x, ...r, url: x.url } : x))); toast('Salvo.'); }
+    catch (e) { toast(e.message, 'err'); }
+  };
+  const mover = async (secao, i, d) => {
+    const l = daSecao(secao); const j = i + d; if (j < 0 || j >= l.length) return;
+    [l[i], l[j]] = [l[j], l[i]]; setBusy(secao);
+    try { for (let k = 0; k < l.length; k++) if (l[k].ordem !== k) await api.updateImagem(l[k].id, { ordem: k }); await load(); }
+    catch (e) { toast(e.message, 'err'); } finally { setBusy(''); }
+  };
+  const remover = async (img) => {
+    if (!confirm('Remover esta imagem do portal?' + (img.origem === 'upload' ? ' O arquivo enviado também é apagado.' : ' A foto continua na ficha.'))) return;
+    try { await api.deleteImagem(img, imgs.some((x) => x.id !== img.id && x.origem === img.origem && x.path === img.path)); toast('Imagem removida.'); await load(); }
+    catch (e) { toast(e.message, 'err'); }
+  };
+  return html`<div class="imgs-portal">
+    <div class="panel"><h3>Imagens do portal</h3>
+      <p>Escolha as imagens que aparecem no portal público: o herói da página inicial, a abertura de O projeto e os blocos de texto. Envie um arquivo do computador ou celular, ou use uma foto de ficha já publicada.</p>
+      <p class="hint">As imagens enviadas ficam públicas. Em cada seção vale a ordem da lista: a primeira imagem ativa é a exibida (no herói, todas as ativas se alternam). Sem imagem, o portal mantém o padrão de cobogó. Fotos de fichas saem do portal se a ficha for retirada.</p></div>
+    ${SECOES_IMG.map((sec) => { const l = daSecao(sec.id); const ativas = l.filter((x) => x.ativo);
+      return html`<section class="panel img-sec" id=${'img-' + sec.id}>
+        <div class="toolbar"><div class="grow"><h3>${sec.titulo}</h3><p class="hint">${sec.onde}</p></div>
+          <a class="btn ghost sm" href=${'../' + sec.pagina} target="_blank" rel="noopener">Ver no portal</a></div>
+        <p class="hint"><b>Formato:</b> ${sec.formato}</p>
+        ${l.length ? html`<ul class="img-list">${l.map((img, i) => html`<${ImgItem} key=${img.id} img=${img} sec=${sec} i=${i} n=${l.length}
+          exibida=${img.ativo && (sec.varias || ativas[0]?.id === img.id)} onSave=${(p) => salvar(img, p)} onMove=${(d) => mover(sec.id, i, d)} onDel=${() => remover(img)} busy=${busy === sec.id} />`)}</ul>`
+        : html`<p class="img-vazio">Nenhuma imagem. O portal usa o padrão de cobogó.</p>`}
+        <div class="actions left">
+          <label class=${'btn primary sm' + (busy === sec.id ? ' disabled' : '')}>${busy === sec.id ? 'Enviando…' : 'Enviar imagem'}
+            <input type="file" accept="image/jpeg,image/png,image/webp" multiple=${!!sec.varias} hidden disabled=${busy === sec.id} onChange=${(e) => { enviar(sec.id, e.target.files); e.target.value = ''; }} /></label>
+          <button class="btn ghost sm" disabled=${busy === sec.id} onClick=${() => setPick(sec)}>Usar foto de ficha publicada</button></div>
+      </section>`; })}
+    ${pick && html`<${FotoPicker} sec=${pick} onClose=${() => setPick(null)} onPick=${(f) => usarFoto(pick.id, f)} />`}
+  </div>`;
+}
+
+function ImgItem({ img, sec, i, n, exibida, onSave, onMove, onDel, busy }) {
+  const [v, setV] = useState({ alt: img.alt || '', legenda: img.legenda || '' });
+  const blur = (k) => { if ((img[k] || '') !== v[k]) onSave({ [k]: v[k].trim() }); };
+  return html`<li class=${'img-item' + (img.ativo ? '' : ' off')}>
+    <div class="img-th" style=${`aspect-ratio:${sec.proporcao}`}>${img.url ? html`<img src=${img.url} alt="" loading="lazy" />` : html`<span class="muted small">Imagem indisponível${img.origem === 'ficha' ? ' (a ficha saiu do portal?)' : ''}</span>`}
+      ${exibida && html`<span class="pill st-aprovada img-tag">${sec.varias ? 'No ar' : 'Exibida'}</span>`}</div>
+    <div class="img-f">
+      <label>Legenda ou crédito<input type="text" value=${v.legenda} onInput=${(e) => setV({ ...v, legenda: e.target.value })} onBlur=${() => blur('legenda')} placeholder="Ex.: Fachada do Cine Monte Castelo. Foto: equipe LUPA, 2026." /></label>
+      <label>Descrição para leitores de tela<input type="text" value=${v.alt} onInput=${(e) => setV({ ...v, alt: e.target.value })} onBlur=${() => blur('alt')} placeholder="O que a imagem mostra, em uma frase" /></label>
+      <div class="img-a">
+        <label class="img-chk"><input type="checkbox" checked=${img.ativo} onChange=${(e) => onSave({ ativo: e.target.checked })} /> Exibir no portal</label>
+        <span class="grow"></span>
+        <button class="icon-btn" disabled=${busy || i === 0} onClick=${() => onMove(-1)} aria-label="Subir" title="Subir">↑</button>
+        <button class="icon-btn" disabled=${busy || i === n - 1} onClick=${() => onMove(1)} aria-label="Descer" title="Descer">↓</button>
+        <button class="link danger" onClick=${onDel}>Remover</button></div>
+      <p class="hint">${img.origem === 'ficha' ? 'Foto de ficha publicada' : 'Arquivo enviado'}</p></div></li>`;
+}
+
+function FotoPicker({ sec, onClose, onPick }) {
+  const [fotos, setFotos] = useState(null); const [q, setQ] = useState('');
+  useEffect(() => { api.fotosPublicadas().then(setFotos).catch((e) => { toast(e.message, 'err'); setFotos([]); }); }, []);
+  const l = (fotos || []).filter((f) => !q || `${f.imovel_id} ${f.vista} ${f.legenda}`.toLowerCase().includes(q.toLowerCase()));
+  return html`<${Modal} title=${'Foto de ficha · ' + sec.titulo} onClose=${onClose} wide>
+    ${!fotos ? html`<div class="loading">Carregando fotos das fichas publicadas…</div>`
+    : !fotos.length ? html`<${Empty} title="Nenhuma foto disponível" text="Só as fotos de fichas publicadas no portal podem ser usadas. Publique uma ficha aprovada na aba Publicação." />`
+    : html`<input type="search" placeholder="Buscar por código, vista ou legenda" value=${q} onInput=${(e) => setQ(e.target.value)} aria-label="Buscar foto" />
+      <ul class="foto-pick">${l.map((f) => html`<li><button onClick=${() => onPick(f)}><img src=${f.url} alt="" loading="lazy" /><span><b>${f.imovel_id}</b>${f.vista ? ' · ' + f.vista : ''}</span></button></li>`)}</ul>`}
+  </${Modal}>`;
 }
