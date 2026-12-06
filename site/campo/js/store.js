@@ -122,6 +122,38 @@ function supabaseBackend() {
     // textos públicos do portal
     async listConteudo() { return ok(await sb.from('conteudo').select('*').order('ordem')); },
     async saveConteudo(c) { return ok(await sb.from('conteudo').upsert({ chave: c.chave, titulo: c.titulo, corpo: c.corpo, ordem: c.ordem ?? 0 }).select().single()); },
+    // atribuições (a supervisão distribui imóveis aos alunos)
+    async myAtribuicoes() { return ok(await sb.from('atribuicoes').select('id,imovel_id,aluno_id,prazo,observacao,created_at').eq('aluno_id', me.id).order('created_at', { ascending: false })); },
+    async listAtribuicoes() { return ok(await sb.from('atribuicoes').select('id,imovel_id,aluno_id,prazo,observacao,created_at,atribuida_por').order('created_at', { ascending: false })); },
+    async atribuir(imovelIds, alunoIds, prazo, observacao) {
+      const rows = imovelIds.flatMap((imovel_id) => alunoIds.map((aluno_id) => ({ imovel_id, aluno_id, prazo: prazo || null, observacao: observacao || '' })));
+      return ok(await sb.from('atribuicoes').upsert(rows, { onConflict: 'imovel_id,aluno_id' }).select());
+    },
+    async removerAtribuicao(id) { ok(await sb.from('atribuicoes').delete().eq('id', id)); },
+    // imagens do portal
+    async listImagens() { return ok(await sb.from('portal_imagens').select('*').order('secao').order('ordem').order('created_at')); },
+    async urlsImagens(rows) {
+      const fic = rows.filter((r) => r.origem === 'ficha');
+      const signed = fic.length ? (await sb.storage.from('fotos').createSignedUrls(fic.map((r) => r.path), 3600)).data || [] : [];
+      return rows.map((r) => ({ ...r, url: r.origem === 'ficha' ? signed[fic.indexOf(r)]?.signedUrl : sb.storage.from('portal').getPublicUrl(r.path).data.publicUrl }));
+    },
+    async addImagem(secao, blob, meta) {
+      const path = `${secao}/${Date.now()}-${Math.random().toString(36).slice(2, 7)}.jpg`;
+      ok(await sb.storage.from('portal').upload(path, blob, { contentType: 'image/jpeg', upsert: false }));
+      return ok(await sb.from('portal_imagens').insert({ secao, origem: 'upload', path, ...meta }).select().single());
+    },
+    async addImagemFicha(secao, foto, meta) { return ok(await sb.from('portal_imagens').insert({ secao, origem: 'ficha', path: foto.path, ...meta }).select().single()); },
+    async updateImagem(id, patch) { return ok(await sb.from('portal_imagens').update(patch).eq('id', id).select().single()); },
+    async deleteImagem(img, aindaUsado) {
+      ok(await sb.from('portal_imagens').delete().eq('id', img.id));
+      if (img.origem === 'upload' && !aindaUsado) await sb.storage.from('portal').remove([img.path]);
+    },
+    async fotosPublicadas() {
+      const rows = ok(await sb.from('fotos').select('id,path,vista,legenda,ficha_id,fichas!inner(imovel_id,publicada)').eq('fichas.publicada', true).order('created_at'));
+      if (!rows.length) return rows;
+      const { data } = await sb.storage.from('fotos').createSignedUrls(rows.map((r) => r.path), 3600);
+      return rows.map((r, i) => ({ ...r, imovel_id: r.fichas?.imovel_id, url: data?.[i]?.signedUrl })).filter((r) => r.url);
+    },
     async listRevisoes(fichaId) { return ok(await sb.from('revisoes').select('*, profiles(nome,email)').eq('ficha_id', fichaId).order('created_at', { ascending: false })); },
     async addRevisao(r) { return ok(await sb.from('revisoes').insert(r).select().single()); },
     async resolveRevisao(id, v) { return ok(await sb.from('revisoes').update({ resolvido: v }).eq('id', id)); },
@@ -149,6 +181,8 @@ function demoBackend() {
   let db = load();
   db.papeis = db.papeis || CONFIG.SUPERVISORES.map((email, i) => ({ email, role: i === 0 ? 'admin' : 'supervisor' }));
   db.conteudo = db.conteudo || [];
+  db.atribuicoes = db.atribuicoes || [];
+  db.imagens = db.imagens || [];
   const save = () => { try { LS.setItem(KEY, JSON.stringify(db)); } catch (e) { alert('Armazenamento do navegador cheio (modo demonstração). Apague fotos de teste.'); } };
   let session = JSON.parse(LS.getItem('fiams-demo-session') || 'null');
   let authCb = () => {};
@@ -232,6 +266,33 @@ function demoBackend() {
       const i = db.conteudo.findIndex((x) => x.chave === c.chave); const row = { ...c, updated_at: new Date().toISOString() };
       if (i >= 0) db.conteudo[i] = row; else db.conteudo.push(row); save(); return row;
     },
+    // atribuições
+    async myAtribuicoes() { return delay(db.atribuicoes.filter((a) => a.aluno_id === session.user.id).sort((a, b) => b.created_at.localeCompare(a.created_at))); },
+    async listAtribuicoes() { return delay(db.atribuicoes.slice().sort((a, b) => b.created_at.localeCompare(a.created_at))); },
+    async atribuir(imovelIds, alunoIds, prazo, observacao) {
+      if (!['supervisor', 'admin'].includes(me().role)) throw new Error('Somente a supervisão atribui fichas.');
+      const out = [];
+      imovelIds.forEach((imovel_id) => alunoIds.forEach((aluno_id) => {
+        let a = db.atribuicoes.find((x) => x.imovel_id === imovel_id && x.aluno_id === aluno_id);
+        if (!a) { a = { id: uid(), imovel_id, aluno_id, atribuida_por: session.user.id, created_at: new Date().toISOString() }; db.atribuicoes.push(a); }
+        Object.assign(a, { prazo: prazo || null, observacao: observacao || '' }); out.push(a);
+      }));
+      save(); return out;
+    },
+    async removerAtribuicao(id) { db.atribuicoes = db.atribuicoes.filter((a) => a.id !== id); save(); },
+    // imagens do portal (no modo demonstração ficam no navegador, reduzidas)
+    async listImagens() { return delay(db.imagens.slice().sort((a, b) => a.secao.localeCompare(b.secao) || a.ordem - b.ordem)); },
+    async urlsImagens(rows) { return rows.map((r) => ({ ...r, url: r.origem === 'ficha' ? db.fotos.find((f) => f.path === r.path || f.id === r.path)?.data : r.data })); },
+    async addImagem(secao, blob, meta) {
+      if (me().role !== 'admin') throw new Error('Somente a administração escolhe as imagens do portal.');
+      const small = await compressImage(blob, 1400, 0.7);
+      const x = { id: uid(), secao, origem: 'upload', path: 'demo-' + uid(), data: await blobToDataURL(small), alt: '', legenda: '', ordem: 0, ativo: true, created_at: new Date().toISOString(), ...meta };
+      db.imagens.push(x); save(); return x;
+    },
+    async addImagemFicha(secao, foto, meta) { const x = { id: uid(), secao, origem: 'ficha', path: foto.id, alt: '', legenda: '', ordem: 0, ativo: true, created_at: new Date().toISOString(), ...meta }; db.imagens.push(x); save(); return x; },
+    async updateImagem(id, patch) { const x = db.imagens.find((i) => i.id === id); Object.assign(x, patch); save(); return x; },
+    async deleteImagem(img) { db.imagens = db.imagens.filter((i) => i.id !== img.id); save(); },
+    async fotosPublicadas() { return db.fotos.filter((f) => db.fichas.find((x) => x.id === f.ficha_id)?.publicada).map((f) => ({ ...f, imovel_id: db.fichas.find((x) => x.id === f.ficha_id).imovel_id, url: f.data })); },
     async deleteFicha(id) { db.fichas = db.fichas.filter((f) => f.id !== id); save(); },
     async allFichas(withDados = false) { return delay(db.fichas.map((f) => { const j = withJoin(f); if (!withDados) delete j.dados; return j; }).sort((a, b) => b.updated_at.localeCompare(a.updated_at))); },
     async listRevisoes(fichaId) { return db.revisoes.filter((r) => r.ficha_id === fichaId).map((r) => ({ ...r, profiles: prof(db.users.find((u) => u.id === r.autor_id)) })).sort((a, b) => b.created_at.localeCompare(a.created_at)); },
