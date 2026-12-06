@@ -5,6 +5,7 @@ import { STATUS, pctOf, ROLES, podeRevisar, ehEquipe } from './logic.js';
 import { api, DEMO, flushAll } from './store.js';
 import { Editor, SyncBadge } from './editor.js';
 import { Supervisao } from './sup.js';
+import { MinhasAtribuicoes, fmtPrazo, atrasada } from './atrib.js';
 import { Bar, CatBars, StatusPill, Modal, Toaster, toast, nav, relTime, Empty, MapView, COLORS, Cobogo } from './ui.js';
 
 function useRoute() {
@@ -61,18 +62,29 @@ function ProfileForm({ profile, onSaved, first }) {
 
 // ---------------------------------------------------------------- início do aluno
 function Home({ profile, imoveis }) {
-  const [fichas, setFichas] = useState(null);
-  useEffect(() => { api.myFichas().then(setFichas).catch((e) => { toast(e.message, 'err'); setFichas([]); }); }, []);
+  const [fichas, setFichas] = useState(null); const [atrib, setAtrib] = useState([]);
+  useEffect(() => {
+    api.myFichas().then(setFichas).catch((e) => { toast(e.message, 'err'); setFichas([]); });
+    api.myAtribuicoes().then(setAtrib).catch(() => {});
+  }, []);
   const imap = useMemo(() => Object.fromEntries((imoveis || []).map((i) => [i.id, i])), [imoveis]);
   const primeiro = (profile.nome || '').split(' ')[0];
   if (!fichas) return html`<div class="page"><div class="loading">Carregando suas fichas…</div></div>`;
   const cont = fichas.find((f) => ['rascunho', 'devolvida'].includes(f.status));
   const dev = fichas.filter((f) => f.status === 'devolvida').length;
+  const aIniciar = atrib.filter((a) => !fichas.some((f) => f.imovel_id === a.imovel_id)).length;
+  const atrMap = Object.fromEntries(atrib.map((a) => [a.imovel_id, a]));
+  const start = async (imovelId) => { const id = await api.createFicha(imovelId); nav('#/ficha/' + id); };
+  const frase = [fichas.length ? `Você tem ${fichas.length} ficha${fichas.length > 1 ? 's' : ''}${dev ? `, ${dev} devolvida${dev > 1 ? 's' : ''} pela supervisão` : ''}.` : '',
+    aIniciar ? `A supervisão atribuiu ${aIniciar} imóve${aIniciar > 1 ? 'is' : 'l'} a você para iniciar.` : '',
+    !fichas.length && !aIniciar ? 'Escolha um imóvel do inventário para abrir a primeira ficha. Os dados já catalogados vêm preenchidos.' : ''].filter(Boolean).join(' ');
   return html`<div class="page">
     <section class="hello"><h1>Olá, ${primeiro || 'bem-vindo'}.</h1>
-      <p>${fichas.length ? `Você tem ${fichas.length} ficha${fichas.length > 1 ? 's' : ''}${dev ? `, ${dev} devolvida${dev > 1 ? 's' : ''} pela supervisão` : ''}.` : 'Escolha um imóvel do inventário para abrir a primeira ficha. Os dados já catalogados vêm preenchidos.'}</p>
+      <p>${frase}</p>
       <div class="hello-a">${cont && html`<button class="btn primary" onClick=${() => nav('#/ficha/' + cont.id)}>Continuar ${imap[cont.imovel_id]?.id || 'ficha'}</button>`}
         <button class="btn ${cont ? 'ghost' : 'primary'}" onClick=${() => nav('#/imoveis')}>Escolher imóvel</button></div></section>
+    <${MinhasAtribuicoes} atribuicoes=${atrib} fichas=${fichas} imoveis=${imoveis} onStart=${start} />
+    ${fichas.length > 0 && aIniciar > 0 && html`<h2 class="sec-t">Minhas fichas</h2>`}
     ${fichas.length ? html`<div class="cards">${fichas.map((f) => {
       const im = imap[f.imovel_id] || {}; const pg = f.progresso || {};
       return html`<button class="fcard" onClick=${() => nav('#/ficha/' + f.id)}>
@@ -80,25 +92,29 @@ function Home({ profile, imoveis }) {
         <h3>${im.nome || f.imovel_id}</h3><p class="muted">${im.endereco || ''}</p>
         <div class="fc-p"><${Bar} value=${pg.pct || 0} /><b>${pg.pct || 0}%</b></div>
         <${CatBars} cats=${pg.cats} compact />
-        <p class="muted small">Atualizada ${relTime(f.updated_at)} · essenciais ${pg.ess ? `${pg.ess[0]}/${pg.ess[1]}` : '—'}</p></button>`;
-    })}</div>` : html`<${Empty} title="Nenhuma ficha ainda" text="Abra o inventário, escolha um imóvel próximo e toque em Iniciar ficha." action=${html`<button class="btn primary" onClick=${() => nav('#/imoveis')}>Ver imóveis</button>`} />`}
+        <p class="muted small">Atualizada ${relTime(f.updated_at)} · essenciais ${pg.ess ? `${pg.ess[0]}/${pg.ess[1]}` : '—'}</p>
+        ${atrMap[f.imovel_id]?.prazo && !['enviada', 'aprovada'].includes(f.status) && html`<p class=${'prazo' + (atrasada(atrMap[f.imovel_id], f) ? ' late' : '')}>${atrasada(atrMap[f.imovel_id], f) ? 'Prazo vencido em ' : 'Prazo: '}${fmtPrazo(atrMap[f.imovel_id].prazo)}</p>`}</button>`;
+    })}</div>` : aIniciar ? null : html`<${Empty} title="Nenhuma ficha ainda" text="Abra o inventário, escolha um imóvel próximo e toque em Iniciar ficha." action=${html`<button class="btn primary" onClick=${() => nav('#/imoveis')}>Ver imóveis</button>`} />`}
   </div>`;
 }
 
 // ---------------------------------------------------------------- imóveis
-const FILTROS = ['Todos', 'Monte Castelo', 'João Paulo', 'Filipinho', 'Com alertas', 'Sem minha ficha'];
+const FILTROS = ['Todos', 'Atribuídos a mim', 'Monte Castelo', 'João Paulo', 'Filipinho', 'Com alertas', 'Sem minha ficha'];
 function Imoveis({ imoveis, reload, profile }) {
   const coleta = profile.role !== 'pesquisador';
   const [q, setQ] = useState(''); const [fil, setFil] = useState('Todos'); const [view, setView] = useState('lista');
   const [sel, setSel] = useState(null); const [mine, setMine] = useState([]); const [novo, setNovo] = useState(false);
-  useEffect(() => { api.myFichas().then(setMine).catch(() => {}); }, []);
+  const [atrib, setAtrib] = useState([]);
+  useEffect(() => { api.myFichas().then(setMine).catch(() => {}); api.myAtribuicoes().then(setAtrib).catch(() => {}); }, []);
   const mm = Object.fromEntries(mine.map((f) => [f.imovel_id, f]));
-  const norm = (s) => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const am = Object.fromEntries(atrib.map((a) => [a.imovel_id, a]));
+  const norm = (s) => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
   const list = (imoveis || []).slice().sort((a, b) => (a.n || 999) - (b.n || 999) || a.id.localeCompare(b.id)).filter((i) => {
     if (q && !norm(`${i.id} ${i.nome} ${i.endereco} ${i.localidade} ${i.autor}`).includes(norm(q))) return false;
     if (['Monte Castelo', 'João Paulo', 'Filipinho'].includes(fil)) return i.bairro === fil;
     if (fil === 'Com alertas') return !!i.alertas;
     if (fil === 'Sem minha ficha') return !mm[i.id];
+    if (fil === 'Atribuídos a mim') return !!am[i.id];
     return true;
   });
   const pts = list.map((i) => ({ ...i, color: mm[i.id] ? COLORS[mm[i.id].status] : COLORS.azulejo }));
@@ -108,26 +124,27 @@ function Imoveis({ imoveis, reload, profile }) {
       <input class="search" type="search" placeholder="Buscar por nome, código, endereço ou autor" value=${q} onInput=${(e) => setQ(e.target.value)} aria-label="Buscar imóveis" />
       <div class="seg sm" role="tablist">${['lista', 'mapa'].map((v) => html`<button class=${view === v ? 'on' : ''} onClick=${() => setView(v)}>${v === 'lista' ? 'Lista' : 'Mapa'}</button>`)}</div>
     </div>
-    <div class="chips">${FILTROS.map((f) => html`<button class=${'chip' + (fil === f ? ' on' : '')} onClick=${() => setFil(f)}>${f}</button>`)}
+    <div class="chips">${FILTROS.filter((f) => f !== 'Atribuídos a mim' || atrib.length).map((f) => html`<button class=${'chip' + (fil === f ? ' on' : '')} onClick=${() => setFil(f)}>${f}${f === 'Atribuídos a mim' ? html` <small>${atrib.length}</small>` : ''}</button>`)}
       ${coleta && html`<button class="chip add" onClick=${() => setNovo(true)}>+ Imóvel não listado</button>`}</div>
     ${view === 'mapa' ? html`<${MapView} points=${pts} onPick=${setSel} height=${Math.max(360, window.innerHeight - 300)} />
       <p class="hint">Azul: sem ficha sua. Cores de status: cinza em preenchimento, amarelo aguardando revisão, laranja devolvida, verde aprovada.</p>`
     : html`<ul class="imlist">${list.map((i) => html`<li><button onClick=${() => setSel(i)}>
         <span class="code">${i.id}</span><span class="im-n">${i.nome}</span>
         <span class="im-a">${i.endereco || 'endereço a confirmar'}${i.localidade && i.localidade !== i.bairro ? ` · ${i.localidade}` : ''}</span>
-        <span class="im-f">${mm[i.id] ? html`<${StatusPill} s=${mm[i.id].status} />` : i.autor && !/^Autoria não/.test(i.autor) ? html`<span class="muted small">${i.autor}</span>` : ''}
+        <span class="im-f">${mm[i.id] ? html`<${StatusPill} s=${mm[i.id].status} />` : am[i.id] ? html`<span class="pill st-nova">Atribuído a você</span>` : i.autor && !/^Autoria não/.test(i.autor) ? html`<span class="muted small">${i.autor}</span>` : ''}
           ${i.alertas && html`<span class="alert-dot" title=${i.alertas}>alertas</span>`}</span></button></li>`)}</ul>`}
-    ${sel && html`<${ImovelDetail} im=${sel} ficha=${mm[sel.id]} coleta=${coleta} onClose=${() => setSel(null)} />`}
+    ${sel && html`<${ImovelDetail} im=${sel} ficha=${mm[sel.id]} atrib=${am[sel.id]} coleta=${coleta} onClose=${() => setSel(null)} />`}
     ${novo && html`<${NovoImovel} imoveis=${imoveis} onClose=${() => setNovo(false)} onCreated=${reload} />`}
   </div>`;
 }
 
-function ImovelDetail({ im, ficha, coleta, onClose }) {
+function ImovelDetail({ im, ficha, atrib, coleta, onClose }) {
   const [busy, setBusy] = useState(false);
   const start = async () => { setBusy(true); try { const id = await api.createFicha(im.id); nav('#/ficha/' + id); } catch (e) { toast(e.message, 'err'); setBusy(false); } };
   const rows = [['Endereço', im.endereco], ['Bairro / localidade', [im.bairro, im.localidade].filter(Boolean).join(' · ')], ['Autoria', im.autor], ['Data', im.data_ref], ['Função no inventário', im.funcao], ['Levantamento 2026', im.levantamento_2026], ['Origem do registro', im.origem]];
   return html`<${Modal} title=${im.id} onClose=${onClose}>
     <h3 class="im-title">${im.nome}</h3>
+    ${atrib && html`<div class="banner info"><b>Atribuído a você pela supervisão</b>${atrib.prazo ? ` · prazo ${fmtPrazo(atrib.prazo)}` : ''}.${atrib.observacao ? html`<br/>${atrib.observacao}` : ''}</div>`}
     <dl class="dl">${rows.filter((r) => r[1]).map(([k, v]) => html`<dt>${k}</dt><dd>${v}</dd>`)}</dl>
     ${im.alertas && html`<div class="banner warn"><b>Verificar em campo:</b> ${im.alertas}.</div>`}
     <p class="hint">A ficha já vem preenchida com o que o Inventário v4 sabe sobre este imóvel (valores marcados como “do inventário”). Confirme ou corrija no local.</p>
